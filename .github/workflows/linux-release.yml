@@ -349,8 +349,8 @@ jobs:
       - name: Add Flathub remote + install aarch64 runtimes
         shell: bash
         run: |
-          sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          sudo flatpak install --system -y --noninteractive --arch=aarch64 flathub \
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive --arch=aarch64 flathub \
             ${{ env.GNOME_RUNTIME }} ${{ env.GNOME_SDK }}
 
       - name: Fetch engine archive checksums (GitHub asset digests)
@@ -427,14 +427,18 @@ jobs:
           # Cross-arch build: flatpak-builder runs the manifest's build commands inside the
           # aarch64 runtime via the registered qemu-user. No GUI smoke test here (running
           # the GTK app under emulation is slow); the x86_64 job covers component checks.
-          sudo flatpak-builder \
+          # Never sudo: as root bwrap's user namespace maps only uid 0, so the runner-owned
+          # workspace under /home/runner is not traversable and bwrap dies with
+          # "Can't find source path .../.flatpak-build-aarch64/files: Permission denied".
+          flatpak-builder \
             --force-clean \
             --disable-rofiles-fuse \
             --arch=aarch64 \
+            --user \
             --repo=repo-aarch64 \
             .flatpak-build-aarch64 \
             packaging/agentbridge.yml
-          sudo flatpak build-bundle \
+          flatpak build-bundle \
             --arch=aarch64 \
             --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
             repo-aarch64 \

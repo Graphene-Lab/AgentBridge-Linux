@@ -75,12 +75,12 @@ jobs:
         run: |
           UPSTREAM="${{ env.UPSTREAM }}"
           CLIENT="${{ env.CLIENT_REPO }}"
-          # Read public release info anonymously: the repo-scoped workflow token only covers
-          # THIS repo, and sending it to another repo's public endpoint returns 404.
+          # Resolve tags from the web redirect (github.com/OWNER/REPO/releases/latest ->
+          # .../releases/tag/vX): api.github.com without a token is rate-limited per runner
+          # IP (403), and the repo-scoped workflow token returns 404 on other repos.
           latest_tag() {
-            curl -fsSL "https://api.github.com/repos/$1/releases/latest" 2>/dev/null \
-              | python3 -c 'import sys,json; print(json.load(sys.stdin).get("tag_name") or "")' 2>/dev/null \
-              || true
+            curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null \
+              | sed -n 's#.*/releases/tag/##p' || true
           }
           TARGET="${{ inputs.version }}"
           if [ -z "$TARGET" ] || [ "$TARGET" = "latest" ]; then
@@ -101,7 +101,8 @@ jobs:
             # Skip only when the release carries BOTH architecture assets: a partial
             # release (e.g. the aarch64 job failed after the x86_64 job published) must
             # be completed by the next poll, not skipped forever because the tag exists.
-            EJ=$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TARGET}" 2>/dev/null || true)
+            EJ=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TARGET}" 2>/dev/null || true)
             NAMES=$(printf '%s' "$EJ" | python3 -c "import sys,json; print(' '.join(a['name'] for a in (json.load(sys.stdin).get('assets') or [])))" 2>/dev/null || true)
             MISSING=""
             for want in agentbridge-linux-x86_64.flatpak agentbridge-linux-aarch64.flatpak; do
@@ -125,7 +126,7 @@ jobs:
           echo "upstream_url=https://github.com/${UPSTREAM}/releases/tag/${TARGET}" >> "$GITHUB_OUTPUT"
 
   # Shared snippet (inlined in both build jobs): read the sha256 digests GitHub computed
-  # for the engine release archives (x86_64 + arm64) straight from the release API, so
+  # for the engine release archives (x86_64 + arm64) from the upstream release page, so
   # neither job downloads the ~400 MB archive twice — flatpak-builder fetches it itself
   # from the URL embedded in the rendered manifest.
   build:
@@ -158,13 +159,16 @@ jobs:
         shell: bash
         run: |
           VER="${{ env.VER }}"
-          AJSON=$(curl -fsSL "https://api.github.com/repos/${{ env.UPSTREAM }}/releases/tags/v${VER}") || true
-          if [ -z "$AJSON" ]; then
+          # Read the digests from the release page, not the anonymous API: api.github.com
+          # without a token is rate-limited per runner IP (403), and the workflow token
+          # returns 404 on the upstream repo.
+          AHTML=$(curl -fsSL "https://github.com/${{ env.UPSTREAM }}/releases/expanded_assets/v${VER}") || true
+          if [ -z "$AHTML" ]; then
             echo "::error::cannot read upstream release metadata for v${VER}"
             exit 1
           fi
-          SHA_X64=$(printf '%s' "$AJSON" | python3 -c "import sys,json; print(next((a['digest'].split(':',1)[1] for a in json.load(sys.stdin).get('assets',[]) if a['name']=='agentbridge-linux-x64.tar.gz'), ''))")
-          SHA_ARM=$(printf '%s' "$AJSON" | python3 -c "import sys,json; print(next((a['digest'].split(':',1)[1] for a in json.load(sys.stdin).get('assets',[]) if a['name']=='agentbridge-linux-arm64.tar.gz'), ''))")
+          SHA_X64=$(printf '%s' "$AHTML" | python3 -c "import sys,re; print(next((d for n,d in re.findall(r'aria-label=\"Copy to clipboard digest for ([^\"]+)\"[^>]*?value=\"sha256:([0-9a-f]{64})\"', sys.stdin.read()) if n=='agentbridge-linux-x64.tar.gz'), ''))")
+          SHA_ARM=$(printf '%s' "$AHTML" | python3 -c "import sys,re; print(next((d for n,d in re.findall(r'aria-label=\"Copy to clipboard digest for ([^\"]+)\"[^>]*?value=\"sha256:([0-9a-f]{64})\"', sys.stdin.read()) if n=='agentbridge-linux-arm64.tar.gz'), ''))")
           if [ -z "$SHA_X64" ] || [ -z "$SHA_ARM" ]; then
             echo "::error::engine archive digests missing on the upstream release"
             exit 1
@@ -360,13 +364,16 @@ jobs:
         shell: bash
         run: |
           VER="${{ env.VER }}"
-          AJSON=$(curl -fsSL "https://api.github.com/repos/${{ env.UPSTREAM }}/releases/tags/v${VER}") || true
-          if [ -z "$AJSON" ]; then
+          # Read the digests from the release page, not the anonymous API: api.github.com
+          # without a token is rate-limited per runner IP (403), and the workflow token
+          # returns 404 on the upstream repo.
+          AHTML=$(curl -fsSL "https://github.com/${{ env.UPSTREAM }}/releases/expanded_assets/v${VER}") || true
+          if [ -z "$AHTML" ]; then
             echo "::error::cannot read upstream release metadata for v${VER}"
             exit 1
           fi
-          SHA_X64=$(printf '%s' "$AJSON" | python3 -c "import sys,json; print(next((a['digest'].split(':',1)[1] for a in json.load(sys.stdin).get('assets',[]) if a['name']=='agentbridge-linux-x64.tar.gz'), ''))")
-          SHA_ARM=$(printf '%s' "$AJSON" | python3 -c "import sys,json; print(next((a['digest'].split(':',1)[1] for a in json.load(sys.stdin).get('assets',[]) if a['name']=='agentbridge-linux-arm64.tar.gz'), ''))")
+          SHA_X64=$(printf '%s' "$AHTML" | python3 -c "import sys,re; print(next((d for n,d in re.findall(r'aria-label=\"Copy to clipboard digest for ([^\"]+)\"[^>]*?value=\"sha256:([0-9a-f]{64})\"', sys.stdin.read()) if n=='agentbridge-linux-x64.tar.gz'), ''))")
+          SHA_ARM=$(printf '%s' "$AHTML" | python3 -c "import sys,re; print(next((d for n,d in re.findall(r'aria-label=\"Copy to clipboard digest for ([^\"]+)\"[^>]*?value=\"sha256:([0-9a-f]{64})\"', sys.stdin.read()) if n=='agentbridge-linux-arm64.tar.gz'), ''))")
           if [ -z "$SHA_X64" ] || [ -z "$SHA_ARM" ]; then
             echo "::error::engine archive digests missing on the upstream release"
             exit 1
